@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>UPSC Quick Quiz (mobile)</title>
+  <style>
+    :root{--bg:#0b1220;--card:#0f1724;--accent:#1f9bd1;--text:#e6eef6}
+    html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,'Helvetica Neue',Arial}
+    .wrap{max-width:760px;margin:12px auto;padding:14px}
+    header{display:flex;align-items:center;gap:12px}
+    h1{font-size:18px;margin:0}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+    button,input[type=file],.link{background:var(--card);color:var(--text);border:1px solid rgba(255,255,255,0.06);padding:8px 12px;border-radius:10px}
+    .card{background:linear-gradient(180deg,rgba(255,255,255,0.02),transparent);padding:14px;border-radius:12px;margin-top:12px}
+    .meta{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:#c7d6e6}
+    .qbox{margin-top:12px}
+    .qtitle{font-size:16px;margin-bottom:8px}
+    .options{display:flex;flex-direction:column;gap:10px}
+    label.option{display:block;background:rgba(255,255,255,0.02);padding:10px;border-radius:8px}
+    .footer{display:flex;justify-content:space-between;gap:8px;margin-top:16px}
+    .progress{height:8px;background:rgba(255,255,255,0.04);border-radius:8px;overflow:hidden}
+    .progress > i{display:block;height:100%;background:var(--accent);width:0%}
+    .result{margin-top:16px;background:rgba(0,0,0,0.25);padding:12px;border-radius:8px}
+    .small{font-size:13px;color:#a9c6df}
+    .explanation{display:none;margin-top:6px;color:#9fc9f3;font-size:13px;white-space:pre-wrap}
+    .exp-button{margin-left:8px;background:transparent;border:1px solid rgba(255,255,255,0.06);padding:4px 8px;border-radius:6px}
+    .review-label{display:inline-flex;align-items:center;gap:8px;margin-left:8px;font-size:13px}
+    .review-toggle{margin-left:8px;background:transparent;border:1px solid rgba(255,255,255,0.06);padding:4px 6px;border-radius:6px}
+    .counts{display:flex;gap:12px;flex-wrap:wrap;margin-top:8px}
+    .notice{margin-top:8px;color:#f4d35e}
+    @media(max-width:420px){.wrap{padding:10px}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>UPSC Quick Quiz — Mobile</h1>
+    </header>
+
+    <div class="controls">
+      <input id="file" type="file" accept=".csv" />
+      <button id="load-sample">Load Sample (Q1–Q5)</button>
+      <button id="clear">Clear</button>
+      <button id="save">Save progress</button>
+      <button id="resume">Resume</button>
+    </div>
+
+    <div class="card">
+      <div class="meta">
+        <div class="small">Questions: <span id="total">0</span></div>
+        <div class="small">Current: <span id="current">0</span></div>
+      </div>
+
+      <div class="progress" aria-hidden><i id="progbar"></i></div>
+
+      <div id="quiz" class="qbox">
+        <div class="qtitle">Load a CSV to begin.</div>
+      </div>
+
+      <div class="footer">
+        <div>
+          <button id="prev">Prev</button>
+          <button id="next">Next</button>
+          <button id="toggle-review">Mark/Unmark Review</button>
+        </div>
+        <div>
+          <button id="submit">Submit</button>
+        </div>
+      </div>
+
+      <div id="resultArea"></div>
+    </div>
+
+    <p class="small notice">Tip: You can mark a question for review using the checkbox shown under the question, or use the footer button to toggle review for the current question.</p>
+
+    <p class="small" style="margin-top:12px">Usage: Export your test as CSV with headers: <strong>Question</strong>, <strong>Option A</strong>, <strong>Option B</strong>, <strong>Option C</strong>, <strong>Option D</strong>, <strong>Correct Option</strong>, <strong>Explanation</strong>. Then open this page and choose the file. Progress saved locally.</p>
+  </div>
+
+<script>
+/*
+  UPSC Quick Quiz
+  - Single-file mobile-friendly quiz app
+  - Load CSV, answer questions one-per-page, save progress locally
+  - Summary groups: Incorrect / Unattempted / Correct
+  - Per-question 'Mark for review' checkbox persisted across sessions (single-slot persistence)
+*/
+
+function parseCSV(text){
+  const rows=[];
+  let cur=''; let inQuotes=false; let row=[];
+  for(let i=0;i<text.length;i++){
+    const ch=text[i]; const nxt=text[i+1];
+    if(ch==='"'){
+      if(inQuotes && nxt==='"'){ cur+='"'; i++; continue; }
+      inQuotes = !inQuotes; continue;
+    }
+    if(ch===',' && !inQuotes){ row.push(cur); cur=''; continue; }
+    if((ch==='\n' || ch==='\r') && !inQuotes){
+      if(cur!=='' || row.length>0){ row.push(cur); cur=''; if(row.length>1 || row[0]!=='') rows.push(row); }
+      row = [];
+      if(ch==='\r' && text[i+1]==='\n') i++;
+      continue;
+    }
+    cur += ch;
+  }
+  if(cur!=='' || row.length>0){ row.push(cur); rows.push(row); }
+  return rows;
+}
+
+let questions = [];
+let answers = [];
+let reviews = [];
+let current = 0;
+
+const totalEl = document.getElementById('total');
+const quizEl = document.getElementById('quiz');
+const prog = document.getElementById('progbar');
+const resultArea = document.getElementById('resultArea');
+
+function escapeHtml(str){ return String(str||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+function renderQuestion(i){
+  if(!questions || questions.length===0){ quizEl.innerHTML = '<div class="qtitle">Load a CSV to begin.</div>'; return; }
+  const q = questions[i];
+  totalEl.textContent = questions.length;
+  document.getElementById('current').textContent = (i+1) + ' / ' + questions.length;
+  prog.style.width = Math.round(((i) / questions.length) * 100) + '%';
+
+  let html = `<div class="qtitle">Q${i+1}: ${escapeHtml(q.Question)}</div>`;
+  html += '<div class="options">';
+  ['Option A','Option B','Option C','Option D'].forEach((k, idx) => {
+    const val = q[k] || '';
+    const checked = answers[i] === String.fromCharCode(65 + idx) ? 'checked' : '';
+    html += `<label class="option"><input type="radio" name="opt" value="${String.fromCharCode(65 + idx)}" ${checked}> ${escapeHtml(val)}</label>`;
+  });
+  html += '</div>';
+  // Review checkbox with unique id for each question
+  const isRev = reviews[i] ? 'checked' : '';
+  html += `<div class="review-label"><label><input id="review_chk_${i}" type="checkbox" ${isRev}> Mark for review</label></div>`;
+
+  quizEl.innerHTML = html;
+
+  quizEl.querySelectorAll('input[name="opt"]').forEach(r => r.addEventListener('change', e => { answers[i] = e.target.value; saveToLocal(); }));
+  const revEl = document.getElementById(`review_chk_${i}`);
+  if(revEl) revEl.addEventListener('change', e => { reviews[i] = e.target.checked; saveToLocal(); });
+}
+
+function loadCSVText(text){
+  const rows = parseCSV(text);
+  if(!rows || rows.length < 2){ alert('CSV seems empty or malformed'); return; }
+
+  const hdr = rows[0].map(h => String(h||'').trim());
+  const idxOf = (h) => hdr.indexOf(h);
+  const required = ['Question','Option A','Option B','Option C','Option D','Correct Option'];
+  for(const r of required){ if(idxOf(r) === -1){ alert('Missing header: ' + r); return; } }
+
+  questions = rows.slice(1).map(r => {
+    const obj = {};
+    hdr.forEach((h, ci) => {
+      if(h === 'Explanation'){
+        if(ci < r.length){ obj[h] = r.slice(ci).join(','); }
+        else { obj[h] = ''; }
+      } else {
+        obj[h] = r[ci] || '';
+      }
+    });
+    return obj;
+  });
+
+  answers = new Array(questions.length).fill(null);
+  reviews = new Array(questions.length).fill(false);
+  current = 0;
+  saveToLocal();
+  renderQuestion(current);
+}
+
+// File input handler
+document.getElementById('file').addEventListener('change', e => {
+  const f = e.target.files[0]; if(!f) return;
+  const reader = new FileReader();
+  reader.onload = () => loadCSVText(reader.result);
+  reader.readAsText(f);
+});
+
+// Navigation helpers
+function goTo(i){ if(i<0) i=0; if(i>=questions.length) i=questions.length-1; current=i; renderQuestion(current); }
+document.getElementById('next').addEventListener('click', ()=>{ if(current < questions.length - 1){ current++; renderQuestion(current); } });
+document.getElementById('prev').addEventListener('click', ()=>{ if(current > 0){ current--; renderQuestion(current); } });
+
+// Footer review toggle button: toggles review for current question
+document.getElementById('toggle-review').addEventListener('click', ()=>{
+  if(!questions || questions.length===0) return;
+  reviews[current] = !reviews[current];
+  saveToLocal();
+  const chk = document.getElementById(`review_chk_${current}`);
+  if(chk) chk.checked = reviews[current];
+  const notice = document.createElement('div'); notice.className = 'small notice';
+  notice.textContent = reviews[current] ? 'Marked for review' : 'Unmarked review';
+  quizEl.appendChild(notice);
+  setTimeout(()=>{ if(notice.parentNode) notice.parentNode.removeChild(notice); }, 900);
+});
+
+// Render summary helper (used by submit and by review toggles)
+function renderSummary(correctQs, incorrectQs, unattempted, correctCount, incorrectCount, unattemptedCount){
+  const score = (correctCount * 2) + (incorrectCount * (-2/3));
+  const scoreDisplay = (Math.round(score * 100) / 100).toFixed(2);
+
+  let html = `<div class="result"><strong>Total score: ${scoreDisplay}</strong></div>`;
+  html += `<div class="counts"><div class="small">Correct: <strong>${correctCount}</strong></div><div class="small">Incorrect: <strong>${incorrectCount}</strong></div><div class="small">Unattempted: <strong>${unattemptedCount}</strong></div></div>`;
+
+  function renderList(arr, title){
+    html += `<div class="small" style="margin-top:12px"><strong>${title}</strong></div>`;
+    if(arr.length===0){ html += `<div class="small">(none)</div>`; return; }
+    arr.forEach(it => {
+      const expId = `exp_${title.replace(/\s+/g,'_')}_${it.i}`;
+      const safeExp = escapeHtml(it.explanation).replace(/\r?\n/g,'<br>');
+      const revMarker = it.review ? ' <strong style="color:#ffd166">[Review]</strong>' : '';
+      html += `<div class="small" style="padding:6px 0">Q${it.i+1}: ${it.selected? `Selected ${it.selected} | ` : ''}Correct ${it.correct} ${revMarker} <button class="exp-button show-exp" data-target="${expId}">Explanation</button> <button class="review-toggle" data-idx="${it.i}">${it.review? 'Unmark Review' : 'Mark Review'}</button> <button class="go-to-question" data-idx="${it.i}">Go to question</button><div id="${expId}" class="explanation">${safeExp}</div></div>`;
+    });
+  }
+
+  // Order: Incorrect, Unattempted, Correct
+  renderList(incorrectQs, 'Incorrect Questions');
+  renderList(unattempted, 'Unattempted Questions');
+  renderList(correctQs, 'Correct Questions');
+
+  resultArea.innerHTML = html;
+
+  // Attach handlers
+  document.querySelectorAll('.show-exp').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = document.getElementById(btn.dataset.target);
+      if(!target) return;
+      target.style.display = (target.style.display === 'block') ? 'none' : 'block';
+      if(target.style.display === 'block') target.scrollIntoView({behavior:'smooth', block:'center'});
+    });
+  });
+
+  document.querySelectorAll('.review-toggle').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.dataset.idx, 10);
+      if(isNaN(idx)) return;
+      reviews[idx] = !reviews[idx];
+      saveToLocal();
+      // recompute groups and re-render summary
+      document.getElementById('submit').click();
+    });
+  });
+
+  document.querySelectorAll('.go-to-question').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.dataset.idx, 10);
+      if(isNaN(idx)) return;
+      goTo(idx);
+    });
+  });
+}
+
+// Submit: compute counts and call renderSummary
+document.getElementById('submit').addEventListener('click', ()=>{
+  if(!questions || questions.length===0) return alert('No quiz loaded');
+  let correctCount = 0, incorrectCount = 0, unattemptedCount = 0;
+  const correctQs = [], incorrectQs = [], unattempted = [];
+
+  for(let i=0;i<questions.length;i++){
+    const q = questions[i];
+    const sel = answers[i];
+    const corr = (q['Correct Option']||'').trim().toUpperCase();
+    const exp = (q['Explanation']||'').toString();
+    const rev = reviews[i] ? true : false;
+
+    if(!sel){ unattemptedCount++; unattempted.push({i, question: q.Question, correct: corr, explanation: exp, review: rev}); }
+    else if(sel === corr){ correctCount++; correctQs.push({i, question: q.Question, selected: sel, correct: corr, explanation: exp, review: rev}); }
+    else { incorrectCount++; incorrectQs.push({i, question: q.Question, selected: sel, correct: corr, explanation: exp, review: rev}); }
+  }
+
+  renderSummary(correctQs, incorrectQs, unattempted, correctCount, incorrectCount, unattemptedCount);
+});
+
+// Save / Resume
+function saveToLocal(){ try{ localStorage.setItem('upsc_quiz_state', JSON.stringify({questions, answers, reviews, current, ts: Date.now()})); } catch(e){} }
+function loadFromLocal(){ try{ const s = localStorage.getItem('upsc_quiz_state'); if(!s) return false; const p = JSON.parse(s); questions = p.questions || []; answers = p.answers || new Array(questions.length).fill(null); reviews = p.reviews || new Array(questions.length).fill(false); current = p.current || 0; renderQuestion(current); return true; } catch(e){ return false; } }
+
+document.getElementById('save').addEventListener('click', ()=>{ saveToLocal(); alert('Progress saved locally'); });
+document.getElementById('resume').addEventListener('click', ()=>{ if(loadFromLocal()){ alert('Progress resumed'); } else alert('No saved progress found'); });
+document.getElementById('clear').addEventListener('click', ()=>{ if(confirm('Clear current quiz and saved progress?')){ questions=[]; answers=[]; reviews=[]; current=0; localStorage.removeItem('upsc_quiz_state'); renderQuestion(0); resultArea.innerHTML = ''; } });
+
+// Sample CSV with explanations (used for quick testing)
+const sampleCSV = `Question Number,Question,Option A,Option B,Option C,Option D,Correct Option,Explanation
+Q1,"According to Article 79 of the Indian Constitution, the Parliament of India consists of: 1. The President of India 2. The Council of States 3. The House of the People 4. The Vice President. How many of the statements given above are correct?","Only two","Only three","All four","None",B,"Article 79 states Parliament consists of the President and two Houses: Council of States and House of the People. Vice President is not part of Parliament. Hence three statements are correct."
+Q2,"With reference to the Parliament of India, consider the following: 1. Rajya Sabha represents the states and union territories. 2. Lok Sabha represents the people of India as a whole. 3. The President can summon and prorogue both Houses of Parliament. 4. The Prime Minister has the power to dissolve the Lok Sabha. Which of the above statements are correct?","1, 2 and 3 only","1, 2, 3 and 4","3 and 4 only","1, 2 and 4 only",A,"Statements 1, 2 and 3 are correct. The President summons and prorogues both Houses; PM can only advise dissolution—the power to dissolve rests with the President."
+Q3,"Consider the following: 1. The Lok Sabha has more members than the Rajya Sabha. 2. The Lok Sabha members from the union territories are indirectly elected. 3. The election of the representatives of states in the Lok Sabha is based on universal adult franchise. How many of the above statements is/are correct?","Only one","Only two","All three","None",B,"Statements 1 and 3 are correct. Lok Sabha members from union territories are chosen by direct election (per Parliament's law), so statement 2 is incorrect."
+Q4,"With reference to the duration of the Rajya Sabha, consider the following statements: 1. The Constitution of India fixed the tenure of Rajya Sabha members to 6 years. 2. A member elected in a bye-election serves for the remainder of the term of the vacancy caused. 3. Representation of the People Act, 1951 authorizes the President to make provisions to govern the order of retirement of the members of the Rajya Sabha. Which of the above statements is/are correct?","1 only","2 and 3 only","3 only","1 and 2 only",B,"Statement 1 is incorrect (tenure and retirement details are provided by statute/order). Statements 2 and 3 are correct: bye-elected members serve remainder; statutory provisions govern retirement order."
+Q5,"A seat of Member of Parliament can be declared vacant if he/she: 1. has remained absent from all its meetings for a period of 60 days without permission. 2. voluntarily resigns by writing a letter to the Presiding Officer 3. has the membership of both Houses of Parliament 4. subjected to any disqualifications mentioned in the Constitution Which of the statements given above are correct?","1 and 2 only","1, 2 and 3 only","1, 3 and 4 only","1, 2, 3 and 4",D,"All four are grounds under Article 101 and related rules: absence without permission, resignation to Presiding Officer, double membership, and constitutional disqualifications."
+`;
+
+document.getElementById('load-sample').addEventListener('click', ()=> loadCSVText(sampleCSV));
+
+// Auto-resume hint: do not auto-load on page load; user must click Resume for privacy
+window.addEventListener('load', ()=>{});
+</script>
+</body>
+</html>
